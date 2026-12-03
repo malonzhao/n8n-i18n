@@ -1,0 +1,159 @@
+name: 'Release: Sync Upstream Tag'
+run-name: "Release: Sync Upstream Tag (${{ inputs.tag || 'latest release' }})"
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to sync, for example n8n@2.48.7. Leave empty to use the latest upstream release
+        required: false
+        type: string
+        default: ''
+    outputs:
+      tag:
+        description: Resolved upstream release tag
+        value: ${{ jobs.sync.outputs.tag }}
+      upstream_sha:
+        description: Upstream commit of the release tag
+        value: ${{ jobs.sync.outputs.upstream_sha }}
+      released:
+        description: Whether this repository had the release tag when the run started
+        value: ${{ jobs.sync.outputs.released }}
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to sync, for example n8n@2.48.7. Leave empty to use the latest upstream release
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  UPSTREAM_REPO: n8n-io/n8n
+  UPSTREAM_URL: https://github.com/n8n-io/n8n.git
+
+jobs:
+  sync:
+    name: Sync n8n submodule with the upstream tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.target.outputs.tag }}
+      upstream_sha: ${{ steps.target.outputs.upstream_sha }}
+      released: ${{ steps.released.outputs.released }}
+
+    steps:
+      - name: Resolve target tag
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          else
+            tag=$(gh api "repos/${UPSTREAM_REPO}/releases/latest" --jq .tag_name)
+          fi
+          if [[ ! "$tag" =~ ^n8n@[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+            echo "::error::Tag '${tag}' is not a valid n8n release tag."
+            exit 1
+          fi
+
+          if ! upstream_refs=$(git ls-remote --tags "$UPSTREAM_URL" "refs/tags/${tag}" "refs/tags/${tag}^{}"); then
+            echo "::error::Could not list the tags of ${UPSTREAM_REPO}."
+            exit 1
+          fi
+          upstream_sha=$(awk -v ref="refs/tags/${tag}^{}" '$2 == ref { print $1 }' <<< "$upstream_refs")
+          if [ -z "$upstream_sha" ]; then
+            upstream_sha=$(awk -v ref="refs/tags/${tag}" '$2 == ref { print $1 }' <<< "$upstream_refs")
+          fi
+          if [ -z "$upstream_sha" ]; then
+            echo "::error::Tag ${tag} does not exist in ${UPSTREAM_REPO}."
+            exit 1
+          fi
+          if [[ ! "$upstream_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Tag ${tag} of ${UPSTREAM_REPO} resolved to an invalid commit '${upstream_sha}'."
+            exit 1
+          fi
+
+          echo "Tag ${tag} of ${UPSTREAM_REPO} points to ${upstream_sha}."
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=${upstream_sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Check release tag
+        id: released
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          tag_ref="refs/tags/${TAG}"
+          if ! refs=$(git ls-remote --tags --refs origin "$tag_ref"); then
+            echo "::error::Could not list the tags of ${GITHUB_REPOSITORY}."
+            exit 1
+          fi
+
+          if cut -f2 <<< "$refs" | grep -Fxq "$tag_ref"; then
+            echo "Tag ${TAG} already exists in ${GITHUB_REPOSITORY}." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "released=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Tag ${TAG} does not exist in ${GITHUB_REPOSITORY}. It needs a release." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "released=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Update submodule pointer
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+          UPSTREAM_SHA: ${{ steps.target.outputs.upstream_sha }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          for attempt in 1 2 3 4 5; do
+            git fetch --no-tags --depth=1 origin main
+            git reset --hard FETCH_HEAD
+
+            entry=$(git ls-files -s n8n)
+            read -r mode current_sha _ <<< "$entry"
+            if [ "$mode" != '160000' ]; then
+              echo "::error::n8n is not a submodule on main. Index entry: '${entry}'."
+              exit 1
+            fi
+            if [ "$current_sha" = "$UPSTREAM_SHA" ]; then
+              echo "The n8n submodule on main already points to ${UPSTREAM_SHA} (${TAG})." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+
+            git update-index --cacheinfo "160000,${UPSTREAM_SHA},n8n"
+            git commit --quiet -m "chore: Sync n8n submodule to ${TAG}"
+
+            if git push origin HEAD:main; then
+              {
+                echo "Synced the n8n submodule to \`${TAG}\`."
+                echo ""
+                echo "| | Commit |"
+                echo "| --- | --- |"
+                echo "| Previous submodule pointer | \`${current_sha}\` |"
+                echo "| Upstream tag commit | \`${UPSTREAM_SHA}\` |"
+                echo "| Main | \`$(git rev-parse HEAD)\` |"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "::warning::Push attempt ${attempt} failed. Updating again on the latest main."
+            sleep $((attempt * 10))
+          done
+
+          echo "::error::Could not push the n8n submodule update for ${TAG}."
+          exit 1

@@ -1,0 +1,282 @@
+name: 'Release: Translate UI'
+run-name: 'Release: Translate UI (${{ inputs.tag }})'
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to translate, for example n8n@2.48.7. The n8n submodule on main must point to it
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to translate, for example n8n@2.48.7. The n8n submodule on main must point to it
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  UPSTREAM_REPO: n8n-io/n8n
+  UPSTREAM_URL: https://github.com/n8n-io/n8n.git
+
+jobs:
+  prepare:
+    name: Verify submodule pointer and read locales
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      upstream_sha: ${{ steps.pointer.outputs.upstream_sha }}
+      matrix: ${{ steps.locales.outputs.matrix }}
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify submodule pointer
+        id: pointer
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$TAG" =~ ^n8n@[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then
+            echo "::error::Tag '${TAG}' is not a valid n8n release tag."
+            exit 1
+          fi
+
+          if ! upstream_refs=$(git ls-remote --tags "$UPSTREAM_URL" "refs/tags/${TAG}" "refs/tags/${TAG}^{}"); then
+            echo "::error::Could not list the tags of ${UPSTREAM_REPO}."
+            exit 1
+          fi
+          upstream_sha=$(awk -v ref="refs/tags/${TAG}^{}" '$2 == ref { print $1 }' <<< "$upstream_refs")
+          if [ -z "$upstream_sha" ]; then
+            upstream_sha=$(awk -v ref="refs/tags/${TAG}" '$2 == ref { print $1 }' <<< "$upstream_refs")
+          fi
+          if [ -z "$upstream_sha" ]; then
+            echo "::error::Tag ${TAG} does not exist in ${UPSTREAM_REPO}."
+            exit 1
+          fi
+          if [[ ! "$upstream_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Tag ${TAG} of ${UPSTREAM_REPO} resolved to an invalid commit '${upstream_sha}'."
+            exit 1
+          fi
+
+          entry=$(git ls-files -s n8n)
+          read -r mode current_sha _ <<< "$entry"
+          if [ "$mode" != '160000' ]; then
+            echo "::error::n8n is not a submodule on main. Index entry: '${entry}'."
+            exit 1
+          fi
+          if [ "$current_sha" != "$upstream_sha" ]; then
+            echo "::error::The n8n submodule on main points to ${current_sha}, but ${TAG} of ${UPSTREAM_REPO} points to ${upstream_sha}. Run the sync stage (sync-upstream-tag.yml) for ${TAG} first."
+            exit 1
+          fi
+
+          echo "The n8n submodule on main points to ${TAG} (${upstream_sha})." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "upstream_sha=${upstream_sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Read locales
+        id: locales
+        run: |
+          matrix=$(jq -c '[.locales[].code]' config.json)
+          if [ "$matrix" = '[]' ]; then
+            echo "::error::config.json lists no locales."
+            exit 1
+          fi
+          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+
+  build-source:
+    name: Build translation source
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout English messages of the upstream tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ needs.prepare.outputs.upstream_sha }}
+          path: .upstream
+          fetch-depth: 1
+          sparse-checkout: |
+            packages/frontend/@n8n/i18n/src/locales
+            packages/frontend/@n8n/design-system/src/locale/lang
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: 24
+
+      - name: Build translation source
+        run: |
+          node ./scripts/build-source.mjs \
+            --messages .upstream/packages/frontend/@n8n/i18n/src/locales/en.json \
+            --design-system .upstream/packages/frontend/@n8n/design-system/src/locale/lang/en.ts \
+            --output "${RUNNER_TEMP}/translation-source/en.json"
+
+      - name: Upload translation source
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: translation-source
+          path: ${{ runner.temp }}/translation-source/en.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  translate:
+    name: Translate (${{ matrix.locale }})
+    needs: [prepare, build-source]
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        locale: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download translation source
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: translation-source
+          path: ${{ runner.temp }}/translation-source
+
+      - name: Save base files
+        env:
+          LOCALE: ${{ matrix.locale }}
+        run: |
+          base="${RUNNER_TEMP}/i18n-artifact/base"
+          for kind in locales state; do
+            file="${kind}/${LOCALE}.json"
+            if [ -f "$file" ]; then
+              mkdir -p "${base}/${kind}"
+              cp "$file" "${base}/${kind}/"
+            fi
+          done
+
+      - name: Translate
+        env:
+          LOCALE: ${{ matrix.locale }}
+          I18N_API_BASE_URL: ${{ secrets.I18N_API_BASE_URL }}
+          I18N_API_KEY: ${{ secrets.I18N_API_KEY }}
+          I18N_MODEL: ${{ secrets.I18N_MODEL }}
+          I18N_CONCURRENCY: ${{ secrets.I18N_CONCURRENCY }}
+        run: |
+          node ./scripts/translate.mjs \
+            --source "${RUNNER_TEMP}/translation-source/en.json" \
+            --locale "$LOCALE"
+
+      - name: Stage translation files
+        if: ${{ !cancelled() }}
+        env:
+          LOCALE: ${{ matrix.locale }}
+        run: |
+          stage="${RUNNER_TEMP}/i18n-artifact"
+          for kind in locales state; do
+            file="${kind}/${LOCALE}.json"
+            if [ -f "$file" ]; then
+              mkdir -p "${stage}/${kind}"
+              cp "$file" "${stage}/${kind}/"
+            fi
+          done
+
+      - name: Upload translation files
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: i18n-${{ matrix.locale }}
+          path: ${{ runner.temp }}/i18n-artifact
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
+  commit:
+    name: Commit translations
+    needs: [prepare, build-source, translate]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.build-source.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Download translation source
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: translation-source
+          path: ${{ runner.temp }}/translation-source
+
+      - name: Download translation files
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          pattern: i18n-*
+          path: ${{ runner.temp }}/i18n-results
+          merge-multiple: true
+
+      - name: Merge, commit, and push
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          results="${RUNNER_TEMP}/i18n-results"
+          source="${RUNNER_TEMP}/translation-source/en.json"
+          if [ ! -d "$results" ]; then
+            echo "No translation results for ${TAG}." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          for attempt in 1 2 3 4 5; do
+            git fetch --no-tags --depth=1 origin main
+            git reset --hard FETCH_HEAD
+            node ./scripts/merge-results.mjs --source "$source" --results-dir "$results"
+
+            git add -A -- locales state
+            if git diff --cached --quiet; then
+              echo "No translation changes for ${TAG}." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            git commit -m "chore: Update UI translations for ${TAG}"
+
+            if git push origin HEAD:main; then
+              echo "Committed the UI translations for ${TAG}." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "::warning::Push attempt ${attempt} failed. Merging again on the latest main."
+            sleep $((attempt * 10))
+          done
+
+          echo "::error::Could not push the UI translations for ${TAG}."
+          exit 1

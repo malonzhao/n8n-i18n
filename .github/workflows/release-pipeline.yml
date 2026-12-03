@@ -1,0 +1,62 @@
+name: 'Release: Pipeline'
+run-name: "Release: Pipeline (${{ inputs.tag || 'latest release' }})"
+
+on:
+  schedule:
+    - cron: '19 */8 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to translate and publish, for example n8n@2.48.7. Leave empty to use the latest upstream release
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-pipeline
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync upstream tag
+    uses: ./.github/workflows/sync-upstream-tag.yml
+    permissions:
+      contents: write
+    with:
+      tag: ${{ inputs.tag || '' }}
+
+  translate:
+    name: Translate UI
+    needs: sync
+    if: github.event_name == 'workflow_dispatch' || needs.sync.outputs.released == 'false'
+    uses: ./.github/workflows/translate-ui.yml
+    permissions:
+      contents: write
+    secrets: inherit
+    with:
+      tag: ${{ needs.sync.outputs.tag }}
+
+  publish:
+    name: Publish release
+    needs: [sync, translate]
+    if: github.event_name == 'workflow_dispatch' || needs.sync.outputs.released == 'false'
+    uses: ./.github/workflows/publish-release.yml
+    permissions:
+      contents: write
+    with:
+      tag: ${{ needs.sync.outputs.tag }}
+
+  build-image:
+    name: Build container image
+    needs: [sync, publish]
+    if: needs.sync.outputs.released == 'false'
+    uses: ./.github/workflows/build-container-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      tag: ${{ needs.sync.outputs.tag }}
+      latest: ${{ needs.publish.outputs.latest == 'true' }}
