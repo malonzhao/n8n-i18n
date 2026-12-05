@@ -44,7 +44,7 @@ docker run -it --rm \
   ghcr.io/malonzhao/n8n-i18n:latest
 ```
 
-그런 다음 http://localhost:5678 을 엽니다. Docker Compose에서는 같은 이미지와 변수를 설정합니다.
+그런 다음 <http://localhost:5678> 을 엽니다. Docker Compose에서는 같은 이미지와 변수를 설정합니다.
 
 ```yaml
 services:

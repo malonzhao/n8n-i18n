@@ -44,7 +44,7 @@ docker run -it --rm \
   ghcr.io/malonzhao/n8n-i18n:latest
 ```
 
-Затем откройте http://localhost:5678. В Docker Compose укажите тот же образ и ту же переменную:
+Затем откройте <http://localhost:5678>. В Docker Compose укажите тот же образ и ту же переменную:
 
 ```yaml
 services:

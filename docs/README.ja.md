@@ -44,7 +44,7 @@ docker run -it --rm \
   ghcr.io/malonzhao/n8n-i18n:latest
 ```
 
-その後 http://localhost:5678 を開きます。Docker Compose では同じイメージと変数を設定します。
+その後 <http://localhost:5678> を開きます。Docker Compose では同じイメージと変数を設定します。
 
 ```yaml
 services:

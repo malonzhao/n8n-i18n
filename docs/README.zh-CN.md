@@ -44,7 +44,7 @@ docker run -it --rm \
   ghcr.io/malonzhao/n8n-i18n:latest
 ```
 
-然后打开 http://localhost:5678。使用 Docker Compose 时，设置相同的镜像和变量：
+然后打开 <http://localhost:5678>。使用 Docker Compose 时，设置相同的镜像和变量：
 
 ```yaml
 services:

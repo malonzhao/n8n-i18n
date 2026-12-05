@@ -50,7 +50,7 @@ docker run -it --rm \
 
 <div dir="rtl">
 
-ثم افتح http://localhost:5678. عند استخدام Docker Compose اضبط الصورة والمتغير نفسيهما:
+ثم افتح <http://localhost:5678>. عند استخدام Docker Compose اضبط الصورة والمتغير نفسيهما:
 
 </div>
 

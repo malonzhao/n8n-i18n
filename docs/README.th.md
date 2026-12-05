@@ -44,7 +44,7 @@ docker run -it --rm \
   ghcr.io/malonzhao/n8n-i18n:latest
 ```
 
-จากนั้นเปิด http://localhost:5678 หากใช้ Docker Compose ให้ตั้งค่าอิมเมจและตัวแปรเดียวกัน:
+จากนั้นเปิด <http://localhost:5678> หากใช้ Docker Compose ให้ตั้งค่าอิมเมจและตัวแปรเดียวกัน:
 
 ```yaml
 services:

@@ -44,7 +44,7 @@ docker run -it --rm \
   ghcr.io/malonzhao/n8n-i18n:latest
 ```
 
-Sau đó mở http://localhost:5678. Với Docker Compose, hãy đặt cùng image và biến:
+Sau đó mở <http://localhost:5678>. Với Docker Compose, hãy đặt cùng image và biến:
 
 ```yaml
 services:
